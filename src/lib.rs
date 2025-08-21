@@ -1,0 +1,55 @@
+pub mod models;
+pub mod schema;
+
+use diesel::connection::InstrumentationEvent;
+use diesel::prelude::*;
+use diesel_async::sync_connection_wrapper::SyncConnectionWrapper;
+use dotenvy::dotenv;
+use std::env;
+
+use crate::models::{NewPost, Post};
+
+pub(crate) type AsyncSqliteConnection = SyncConnectionWrapper<SqliteConnection>;
+
+pub fn init_logging() {
+    tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::DEBUG)
+        .compact()
+        .init();
+}
+
+pub fn establish_connection() -> SqliteConnection {
+    dotenv().ok();
+
+    let database_url = env::var("DATABASE_URL").expect("DATABASE_URL must be set");
+    let mut conn = SqliteConnection::establish(&database_url)
+        .unwrap_or_else(|e| panic!("Failed to connect, error: {e}", e = e));
+
+    conn.set_instrumentation(|event: InstrumentationEvent<'_>| {
+        if let InstrumentationEvent::FinishQuery { query, error, .. } = event {
+            if let Some(err) = error {
+                tracing::error!(?query, ?err, "Failed to execute query");
+            } else {
+                tracing::debug!(%query);
+            }
+        }
+    });
+
+    conn
+}
+
+pub fn establish_async_connection() -> AsyncSqliteConnection {
+    SyncConnectionWrapper::new(establish_connection())
+}
+
+pub fn create_post(conn: &mut SqliteConnection, title: &str, body: &str) -> Post {
+    use crate::schema::posts;
+
+    let new_post = NewPost { title, body };
+
+    diesel::insert_into(posts::table)
+        .values(&new_post)
+        .returning(Post::as_returning())
+        .get_result(conn)
+        .expect("Error saving new post")
+}
